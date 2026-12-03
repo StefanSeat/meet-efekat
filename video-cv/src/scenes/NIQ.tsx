@@ -25,9 +25,8 @@ export const NIQ: React.FC = () => {
         <InkMap proj={proj} fills={ADRIA} strokeW={2.5} />
       </div>
       <Txt x={1330} y={440} delay={22} font="hand" size={46} rot={-2}>the Adria region, 7 markets</Txt>
-      <Panel src="pd/moneylender.png" x={1580} y={510} w={290} rot={5} delay={60} from="right" />
-      <Clip name="niq_ws" x={1240} y={590} w={560} rot={-3} delay={50} />
-      <Clip name="p49" x={1640} y={860} w={250} rot={4} delay={78} />
+      <Clip name="niq_ws" x={1200} y={570} w={480} rot={-3} delay={50} />
+      <Panel src="pd/moneylender.png" x={1655} y={690} w={240} rot={5} delay={62} from="right" />
 
       <Label x={110} y={80} delay={2}>2024 – 2026 · NielsenIQ</Label>
       <BrushTitle text="Analytics & sales" x={110} y={140} size={100} delay={6} width={800} />
