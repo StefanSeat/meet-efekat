@@ -19,5 +19,5 @@ echo.
 echo Pokrecem efekat. V znak = ukljuci, pesnica = iskljuci, taster Q u prozoru = izlaz.
 echo U Google Meetu izaberi kameru: OBS Virtual Camera
 echo.
-py efekat.py --logo logo.png --boja #151515
+py efekat.py --kacket kacket.png --logo logo.png
 if errorlevel 1 pause

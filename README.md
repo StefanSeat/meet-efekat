@@ -10,9 +10,9 @@ Slika ide u **OBS Virtual Camera**, koju u Meetu biras kao kameru.
 1. Jednom instaliraj **OBS Studio**, otvori ga, klikni **Start Virtual Camera**, pa **Stop** i zatvori ga.
 2. Skini repo (Code > Download ZIP) i raspakuj ga.
 3. Dvaput klikni:
-   - **`INCODE majica.bat`**: V znak te obuce u incode majicu, pesnica je skida.
+   - **`INCODE kacket.bat`**: V znak ti stavi incode kacket na glavu, pesnica ga skida.
    - **`Anime efekat.bat`**: V znak te pretvara u crtani/anime lik.
-   - **`Proba bez Meeta.bat`**: isto kao majica, samo prozor za pregled (za vezbanje).
+   - **`Proba bez Meeta.bat`**: isto kao kacket, samo prozor za pregled (za vezbanje).
 4. U Google Meetu izaberi kameru **OBS Virtual Camera**.
 
 Prvo pokretanje samo instalira sve sto treba (Python, pakete, modele), pa traje par minuta.
@@ -51,7 +51,19 @@ Zuti krug u pregledu pokazuje koliko jos treba da drzis gest. Tacke na ruci i te
 
 Tasteri u prozoru: `q` izlaz, `s` stil, `c` obrisi, `f` ceo efekat, `p` samo ja / i pozadina, `h` sakrij oznake, `m` ogledalo.
 
-## Majica sa logom kompanije (za intervju)
+## Kacket sa logom kompanije (za intervju)
+
+V znak: kacket padne odozgo na glavu i ostaje dok ne pokazes pesnicu (tada odleti gore).
+Kacket je neprovidan, prati glavu (polozaj, velicinu, nagib), a stit se okrece na stranu
+u koju gledas. Pokretanje:
+
+```bash
+py efekat.py --kacket kacket.png --logo logo.png
+```
+
+Drugi kacket: PNG sa providnom pozadinom, slikan malo sa strane (stit udesno), kao `kacket.png`.
+
+## Majica sa logom kompanije
 
 V znak te "obuce" u majicu u boji kompanije sa njihovim logom na grudima, pesnica vraca tvoju odecu.
 

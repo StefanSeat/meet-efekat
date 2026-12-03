@@ -36,6 +36,11 @@ CLOTHES_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/image_segmenter/"
     "selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite"
 )
+FACE_MODEL = os.path.join(MODELS, "face_landmarker.task")
+FACE_MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/face_landmarker/"
+    "face_landmarker/float16/latest/face_landmarker.task"
+)
 SEG_MODEL = os.path.join(MODELS, "selfie_segmenter_landscape.tflite")
 SEG_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/image_segmenter/"
@@ -509,6 +514,188 @@ class Majica:
 
 
 # ----------------------------------------------------------------------------
+# Kacket na glavi
+# ----------------------------------------------------------------------------
+
+class OneEuro:
+    """Filter koji smiruje drhtanje kad mirujes, a brzo prati kad se pomeris."""
+
+    def __init__(self, min_cutoff=1.2, beta=0.02, d_cutoff=1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self.x = self.dx = self.t = None
+
+    @staticmethod
+    def _a(cutoff, dt):
+        r = 2 * math.pi * cutoff * dt
+        return r / (r + 1)
+
+    def __call__(self, x, t):
+        if self.x is None:
+            self.x, self.dx, self.t = x, 0.0, t
+            return x
+        dt = max(1e-3, t - self.t)
+        self.t = t
+        dx = (x - self.x) / dt
+        self.dx += self._a(self.d_cutoff, dt) * (dx - self.dx)
+        cutoff = self.min_cutoff + self.beta * abs(self.dx)
+        self.x += self._a(cutoff, dt) * (x - self.x)
+        return self.x
+
+
+class Kacket:
+    """Neprovidan kacket koji sedi na glavi i prati je (MediaPipe Face Landmarker)."""
+
+    # tacke na slici kacketa (udeo sirine/visine): gde ide celo, i sirina "kupole"
+    ANCHOR = (0.48, 0.63)  # sredina prednjeg dela, iznad stita, gde kacket dodiruje celo
+    CROWN_W = 0.80  # sirina kupole (bez stita) kao udeo sirine slike
+    LOGO_CENTER = (0.535, 0.37)
+    LOGO_W = 0.29
+    LOGO_ANGLE = -4.0
+
+    def __init__(self, cap_path, logo_path=None):
+        from mediapipe.tasks.python import BaseOptions, vision
+
+        cap = cv2.imread(cap_path, cv2.IMREAD_UNCHANGED)
+        if cap is None or cap.ndim != 3 or cap.shape[2] != 4:
+            raise SystemExit("Kacket mora biti PNG sa providnom pozadinom: " + cap_path)
+        self.img = self._put_logo(cap, logo_path, mirror=False) if logo_path else cap
+        flipped = cv2.flip(cap, 1)  # kacket okrenut na drugu stranu, logo i dalje citljiv
+        self.flipped = self._put_logo(flipped, logo_path, mirror=True) if logo_path else flipped
+        ensure_model(FACE_MODEL, FACE_MODEL_URL, "lice")
+        opts = vision.FaceLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=FACE_MODEL),
+            running_mode=vision.RunningMode.VIDEO,
+            num_faces=1,
+        )
+        self.fl = vision.FaceLandmarker.create_from_options(opts)
+        self.t0 = time.time()
+        self.filters = [OneEuro(), OneEuro(), OneEuro(beta=0.01), OneEuro(min_cutoff=0.8, beta=0.05)]
+        self.pose = None
+        self.last_seen = 0.0
+        self.facing_right = True
+        self.state, self.state_t = "off", 0.0  # off / in / on / out
+
+    def _put_logo(self, cap, logo_path, mirror):
+        logo = cv2.imread(logo_path, cv2.IMREAD_UNCHANGED)
+        if logo is None:
+            return cap
+        if logo.shape[2] == 3:
+            logo = np.dstack([logo, np.full(logo.shape[:2], 255, np.uint8)])
+        ch, cw = cap.shape[:2]
+        lw = int(cw * self.LOGO_W)
+        lh = int(lw * logo.shape[0] / logo.shape[1])
+        logo = cv2.resize(logo, (lw, lh), interpolation=cv2.INTER_AREA)
+        fx = 1 - self.LOGO_CENTER[0] if mirror else self.LOGO_CENTER[0]
+        cx, cy = cw * fx, ch * self.LOGO_CENTER[1]
+        angle = -self.LOGO_ANGLE if mirror else self.LOGO_ANGLE
+        m = cv2.getRotationMatrix2D((lw / 2, lh / 2), angle, 1.0)
+        m[0, 2] += cx - lw / 2
+        m[1, 2] += cy - lh / 2
+        warped = cv2.warpAffine(logo, m, (cw, ch), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0, 0))
+        a = (warped[..., 3:].astype(np.float32) / 255) * (cap[..., 3:].astype(np.float32) / 255) * 0.95
+        out = cap.copy()
+        out[..., :3] = (cap[..., :3] * (1 - a) + warped[..., :3] * a).astype(np.uint8)
+        return out
+
+    # --- stanje: V stavlja, pesnica skida
+    def put_on(self, now):
+        if self.state in ("off", "out"):
+            self.state, self.state_t = "in", now
+
+    def take_off(self, now):
+        if self.state in ("on", "in"):
+            self.state, self.state_t = "out", now
+
+    @property
+    def needs_face(self):
+        return self.state != "off"
+
+    def track(self, frame, now):
+        import mediapipe as mp
+
+        h, w = frame.shape[:2]
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        ts = int((now - self.t0) * 1000)
+        res = self.fl.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
+        if not res.face_landmarks:
+            return
+        lm = res.face_landmarks[0]
+
+        def P(i):
+            return np.array([lm[i].x * w, lm[i].y * h], np.float32)
+
+        top, brow, nose, chin = P(10), P(9), P(1), P(152)
+        left, right = P(234), P(454)
+        eye_l, eye_r = P(33), P(263)
+        face_w = float(np.linalg.norm(right - left))
+        angle = math.degrees(math.atan2(eye_r[1] - eye_l[1], eye_r[0] - eye_l[0]))
+        band = top + (brow - top) * 0.15  # malo ispod vrha cela
+        # u koju stranu gledas (za stranu stita), sa histerezom da ne treperi
+        r = float((nose[0] - (left[0] + right[0]) / 2) / max(face_w, 1))
+        if r > 0.06:
+            self.facing_right = True
+        elif r < -0.06:
+            self.facing_right = False
+        vals = [band[0], band[1], face_w, angle]
+        self.pose = [f(v, now) for f, v in zip(self.filters, vals)]
+        self.last_seen = now
+
+    def draw(self, frame, now):
+        if self.state == "off" or self.pose is None:
+            if self.state == "out" and now - self.state_t > 0.6:
+                self.state = "off"
+            return frame
+        if now - self.last_seen > 0.8:  # lice se ne vidi: sakrij kacket
+            return frame
+        k = min(1.0, (now - self.state_t) / 0.5)
+        ease = 1 - (1 - k) ** 3
+        if self.state == "in":
+            drop, opacity = 1 - ease, ease
+            if k >= 1.0:
+                self.state = "on"
+        elif self.state == "out":
+            drop, opacity = -ease, 1 - ease
+            if k >= 1.0:
+                self.state = "off"
+                return frame
+        else:
+            drop, opacity = 0.0, 1.0
+
+        bx, by, face_w, angle = self.pose
+        img = self.img if self.facing_right else self.flipped
+        ch, cw = img.shape[:2]
+        ax = cw * (self.ANCHOR[0] if self.facing_right else 1 - self.ANCHOR[0])
+        ay = ch * self.ANCHOR[1]
+        sx = face_w * 1.12 / (cw * self.CROWN_W)
+        sy = sx * 0.82
+        # pad odozgo pri stavljanju, odlece gore pri skidanju
+        by = by - drop * ch * sy * 1.6
+        rad = math.radians(angle)
+        cos, sin = math.cos(rad), math.sin(rad)
+        # matrica: skaliraj -> rotiraj oko tacke na kacketu -> postavi na celo
+        m = np.array(
+            [[sx * cos, -sy * sin, 0.0], [sx * sin, sy * cos, 0.0]],
+            np.float32,
+        )
+        m[:, 2] = np.array([bx, by]) - m[:, :2] @ np.array([ax, ay], np.float32)
+        h, w = frame.shape[:2]
+        warped = cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0, 0))
+        a = warped[..., 3].astype(np.float32) / 255 * opacity
+        if a.max() <= 0:
+            return frame
+        ys, xs = np.where(a > 0)
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        out = frame.copy()
+        roi = out[y0:y1, x0:x1].astype(np.float32)
+        aa = a[y0:y1, x0:x1, None]
+        out[y0:y1, x0:x1] = (roi * (1 - aa) + warped[y0:y1, x0:x1, :3] * aa).astype(np.uint8)
+        return out
+
+    def close(self):
+        self.fl.close()
+
+
+# ----------------------------------------------------------------------------
 # Glavna petlja
 # ----------------------------------------------------------------------------
 
@@ -544,6 +731,7 @@ def main():
     ap.add_argument("--logo", help="PNG logo kompanije: V znak te obuce u majicu sa tim logom")
     ap.add_argument("--boja", help="boja majice, npr. #1a73e8 (bez ovoga bira se sama)")
     ap.add_argument("--anime", action="store_true", help="uz --logo: i majica i anime stil")
+    ap.add_argument("--kacket", help="PNG kacketa: V znak ti ga stavi na glavu (uz --logo logo ide na kacket)")
     args = ap.parse_args()
 
     cap = cv2.VideoCapture(args.camera)
@@ -555,8 +743,9 @@ def main():
         raise SystemExit("Ne mogu da otvorim kameru. Probaj --camera 1")
     h, w = frame.shape[:2]
 
-    majica = Majica(args.logo, args.boja) if args.logo else None
-    use_anime = majica is None or args.anime
+    kacket = Kacket(args.kacket, args.logo) if args.kacket else None
+    majica = Majica(args.logo, args.boja) if args.logo and not kacket else None
+    use_anime = (majica is None and kacket is None) or args.anime
     styles = build_styles(args.anime_size)
     stylizer = AsyncStylizer(styles)
     tracker = HandTracker()
@@ -569,7 +758,7 @@ def main():
     hold = HoldDetector()
     full_anim = None  # (start_time, center, direction) animacija ceo-kadar
     # sa logom pregled nije ogledalo, da logo citas ispravno
-    show_hud, mirror = True, majica is None
+    show_hud, mirror = True, majica is None and kacket is None
     fps_t, fps_n, fps = time.time(), 0, 0.0
     diag = math.hypot(w, h)
 
@@ -595,6 +784,14 @@ def main():
         # gestovi koji se drze (prva ruka koja nije cetkica)
         main_g = next((g for g in gestures if g[0] in ("V", "pesnica", "palac")), None)
         fired, progress = hold.update(main_g[0] if main_g else None, now)
+        if kacket is not None:
+            if fired == "V":
+                kacket.put_on(now)
+            elif fired == "pesnica":
+                kacket.take_off(now)
+            if kacket.needs_face or progress > 0:
+                kacket.track(frame, now)
+            fired = None if fired in ("V", "pesnica") else fired
         if fired == "V":
             center = tuple(int(v) for v in main_g[1][9])
             if mask.mean() < 0.95:  # V samo ukljucuje, pesnica gasi
@@ -656,6 +853,9 @@ def main():
             out = cv2.add(out, cv2.merge([glow * tint[0], glow * tint[1], glow * tint[2]]))
             out = np.clip(out, 0, 255).astype(np.uint8)
 
+        if kacket is not None:
+            out = kacket.draw(out, now)
+
         if vcam is not None:
             vcam.send(out)
 
@@ -680,7 +880,9 @@ def main():
                         x, y = main_g[1][9].astype(int)
                         cv2.ellipse(view, (vx(x), y), (40, 40), -90, 0, int(360 * progress), (0, 255, 255), 4)
                 info = "%s | %s | %.0f fps | AI %.0f ms | %s" % (
-                    ("majica + logo" + (" + " + stylizer.name if use_anime else ""))
+                    "kacket"
+                    if kacket
+                    else ("majica + logo" + (" + " + stylizer.name if use_anime else ""))
                     if majica
                     else "stil: " + stylizer.name,
                     "samo ja" if only_me else "ceo kadar",
@@ -717,6 +919,8 @@ def main():
         segmenter.close()
     if clothes is not None:
         clothes.stop()
+    if kacket is not None:
+        kacket.close()
     cap.release()
     if vcam is not None:
         vcam.close()
