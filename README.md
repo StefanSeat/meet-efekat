@@ -39,6 +39,28 @@ Zuti krug u pregledu pokazuje koliko jos treba da drzis gest. Tacke na ruci i te
 
 Tasteri u prozoru: `q` izlaz, `s` stil, `c` obrisi, `f` ceo efekat, `p` samo ja / i pozadina, `h` sakrij oznake, `m` ogledalo.
 
+## Majica sa logom kompanije (za intervju)
+
+V znak te "obuce" u majicu u boji kompanije sa njihovim logom na grudima, pesnica vraca tvoju odecu.
+
+1. Nadji logo kompanije kao **PNG sa providnom pozadinom** (najbolje sa njihove stranice za medije,
+   "press" ili "brand"). Radi i logo na beloj podlozi.
+2. Sacuvaj ga u ovaj folder kao `logo.png`.
+3. Pokreni (boju zameni bojom kompanije, u obliku #RRGGBB):
+
+```bash
+py efekat.py --logo logo.png --boja #1a73e8
+```
+
+Bez `--boja` sam bira crnu ili belu majicu, zavisno od toga sta se bolje vidi uz logo.
+Sa `--anime` dobijas i majicu i anime stil zajedno.
+
+Logo prati tvoje grudi i sakriva se iza ruke kad je podignes. Najbolje izgleda kad si
+u kadru od glave do pola grudi, kao na obicnom video pozivu.
+
+**Ogledalo:** u prozoru za pregled logo citas normalno. U Meetu tvoj sopstveni prikaz je kao ogledalo,
+pa tebi logo moze da izgleda okrenuto, ali sagovornici ga vide ispravno.
+
 ## Pravi anime izgled (AI model)
 
 Bez modela radi stil "crtani (bez AI)", koji je brz ali je obican filter. Za pravi anime izgled:

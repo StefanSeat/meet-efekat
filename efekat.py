@@ -31,6 +31,11 @@ HAND_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
     "hand_landmarker/float16/latest/hand_landmarker.task"
 )
+CLOTHES_MODEL = os.path.join(MODELS, "selfie_multiclass_256x256.tflite")
+CLOTHES_MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/image_segmenter/"
+    "selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite"
+)
 SEG_MODEL = os.path.join(MODELS, "selfie_segmenter_landscape.tflite")
 SEG_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/image_segmenter/"
@@ -341,6 +346,169 @@ class HoldDetector:
 
 
 # ----------------------------------------------------------------------------
+# Majica sa logom kompanije
+# ----------------------------------------------------------------------------
+
+class ClothesWorker:
+    """U pozadini deli kadar na: pozadina, kosa, koza, lice, odeca (MediaPipe multiclass)."""
+
+    def __init__(self):
+        from mediapipe.tasks.python import BaseOptions, vision
+
+        ensure_model(CLOTHES_MODEL, CLOTHES_MODEL_URL, "prepoznavanje odece (~16 MB)")
+        opts = vision.ImageSegmenterOptions(
+            base_options=BaseOptions(model_asset_path=CLOTHES_MODEL),
+            output_confidence_masks=True,
+            output_category_mask=False,
+        )
+        self.seg = vision.ImageSegmenter.create_from_options(opts)
+        self._frame, self._result = None, None
+        self._lock = threading.Lock()
+        self._event = threading.Event()
+        self._stop = False
+        self.ms = 0.0
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def submit(self, frame):
+        with self._lock:
+            self._frame = frame
+        self._event.set()
+
+    def result(self):
+        with self._lock:
+            return self._result
+
+    def stop(self):
+        self._stop = True
+        self._event.set()
+
+    def _loop(self):
+        import mediapipe as mp
+
+        while not self._stop:
+            self._event.wait()
+            self._event.clear()
+            with self._lock:
+                frame = self._frame
+            if frame is None or self._stop:
+                continue
+            t = time.time()
+            small = cv2.cvtColor(cv2.resize(frame, (256, 256)), cv2.COLOR_BGR2RGB)
+            res = self.seg.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=small))
+            m = [c.numpy_view()[..., 0].astype(np.float32) for c in res.confidence_masks]
+            out = {"person": 1.0 - m[0], "face": m[3], "clothes": m[4]}
+            self.ms = (time.time() - t) * 1000
+            with self._lock:
+                self._result = out
+        self.seg.close()
+
+
+def parse_hex(color):
+    c = color.strip().lstrip("#")
+    if len(c) != 6:
+        raise SystemExit("Boja mora biti u obliku #RRGGBB, npr. --boja #1a73e8")
+    r, g, b = (int(c[i : i + 2], 16) for i in (0, 2, 4))
+    return (b, g, r)
+
+
+class Majica:
+    """Prefarba gornju odecu u boju kompanije i stavi logo na grudi."""
+
+    def __init__(self, logo_path, color_hex=None):
+        logo = cv2.imread(logo_path, cv2.IMREAD_UNCHANGED)
+        if logo is None:
+            raise SystemExit("Ne mogu da otvorim logo: " + logo_path)
+        if logo.ndim == 2:
+            logo = cv2.cvtColor(logo, cv2.COLOR_GRAY2BGR)
+        if logo.shape[2] == 4:
+            bgr, alpha = logo[..., :3], logo[..., 3].astype(np.float32) / 255
+        else:
+            # logo bez providnosti (npr. JPG na beloj podlozi): pozadinu prepoznajemo po boji ugla
+            bgr = logo[..., :3]
+            corner = bgr[0, 0].astype(np.float32)
+            diff = np.abs(bgr.astype(np.float32) - corner).max(axis=2)
+            alpha = np.clip((diff - 25) / 40, 0, 1)
+        ys, xs = np.where(alpha > 0.1)
+        if len(xs) == 0:
+            raise SystemExit("Logo je potpuno providan?")
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        self.logo = bgr[y0:y1, x0:x1].astype(np.float32)
+        self.alpha = alpha[y0:y1, x0:x1]
+        if color_hex:
+            self.color = parse_hex(color_hex)
+        else:
+            # bez zadate boje: tamna majica za svetao logo, bela za tamni (da se logo vidi)
+            lum = cv2.cvtColor(self.logo.astype(np.uint8), cv2.COLOR_BGR2GRAY)[self.alpha > 0.5].mean()
+            self.color = (32, 32, 32) if lum > 150 else (242, 242, 242)
+        sw = np.uint8([[self.color]])
+        self.color_lab = cv2.cvtColor(sw, cv2.COLOR_BGR2LAB)[0, 0].astype(np.float32)
+        self.pos = None  # izglacano (cx, cy, sirina) loga
+        self.lost = 0
+
+    def _place(self, face, w, h):
+        """Iz maske lica racuna gde su grudi. face je mala maska (256x256) razvucena na kadar."""
+        ys, xs = np.where(face > 0.5)
+        if len(xs) < 30:
+            self.lost += 1
+            if self.lost > 15:
+                self.pos = None
+            return self.pos
+        self.lost = 0
+        sx, sy = w / face.shape[1], h / face.shape[0]
+        fx0, fx1 = np.percentile(xs, [5, 95]) * sx
+        fy0, fy1 = np.percentile(ys, [5, 95]) * sy
+        fw, fh = fx1 - fx0, fy1 - fy0
+        new = np.array([(fx0 + fx1) / 2, fy1 + fh * 0.95, fw * 1.15], np.float32)
+        self.pos = new if self.pos is None else 0.7 * self.pos + 0.3 * new
+        self.face_h, self.chin = fh, fy1
+        return self.pos
+
+    def apply(self, frame, masks):
+        h, w = frame.shape[:2]
+        pos = self._place(masks["face"], w, h)
+        clothes = cv2.resize(masks["clothes"], (w, h))
+        clothes = np.clip((clothes - 0.3) / 0.4, 0, 1)
+        if pos is not None:
+            # samo gornji deo tela (da pantalone ne promene boju)
+            limit = self.chin + self.face_h * 2.3
+            rows = np.clip((limit - np.arange(h, dtype=np.float32)) / (self.face_h * 0.4), 0, 1)
+            clothes *= rows[:, None]
+        if clothes.max() < 0.05:
+            return frame
+
+        # prefarbavanje: zadrzimo svetlo i senke (L), boju uzmemo od kompanije (a, b)
+        lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB).astype(np.float32)
+        L = lab[..., 0]
+        sel = clothes > 0.5
+        mean_l = float(L[sel].mean()) if sel.any() else 128.0
+        lab2 = lab.copy()
+        lab2[..., 0] = np.clip(self.color_lab[0] + (L - mean_l) * 0.75, 0, 255)
+        lab2[..., 1] = self.color_lab[1]
+        lab2[..., 2] = self.color_lab[2]
+        recolored = cv2.cvtColor(lab2.astype(np.uint8), cv2.COLOR_LAB2BGR).astype(np.float32)
+        a = cv2.GaussianBlur(clothes, (0, 0), 2)[..., None]
+        out = frame.astype(np.float32) * (1 - a) + recolored * a
+
+        # logo: prati grudi, sakriva se iza ruke (koja nije odeca), prima senke majice
+        if pos is not None:
+            cx, cy, lw = pos
+            lw = int(max(20, lw))
+            lh = int(lw * self.logo.shape[0] / self.logo.shape[1])
+            x0, y0 = int(cx - lw / 2), int(cy - lh / 2)
+            x1, y1 = x0 + lw, y0 + lh
+            cx0, cy0, cx1, cy1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+            if cx1 > cx0 and cy1 > cy0:
+                lg = cv2.resize(self.logo, (lw, lh))[cy0 - y0 : cy1 - y0, cx0 - x0 : cx1 - x0]
+                la = cv2.resize(self.alpha, (lw, lh))[cy0 - y0 : cy1 - y0, cx0 - x0 : cx1 - x0]
+                la = la * clothes[cy0:cy1, cx0:cx1]
+                shade = np.sqrt(np.clip(L[cy0:cy1, cx0:cx1] / max(mean_l, 1), 0.6, 1.3))
+                lg = np.clip(lg * shade[..., None], 0, 255)
+                region = out[cy0:cy1, cx0:cx1]
+                out[cy0:cy1, cx0:cx1] = region * (1 - la[..., None]) + lg * la[..., None]
+        return np.clip(out, 0, 255).astype(np.uint8)
+
+
+# ----------------------------------------------------------------------------
 # Glavna petlja
 # ----------------------------------------------------------------------------
 
@@ -373,6 +541,9 @@ def main():
         action="store_true",
         help="efekat ide i na pozadinu (podrazumevano je samo na tebi)",
     )
+    ap.add_argument("--logo", help="PNG logo kompanije: V znak te obuce u majicu sa tim logom")
+    ap.add_argument("--boja", help="boja majice, npr. #1a73e8 (bez ovoga bira se sama)")
+    ap.add_argument("--anime", action="store_true", help="uz --logo: i majica i anime stil")
     args = ap.parse_args()
 
     cap = cv2.VideoCapture(args.camera)
@@ -384,29 +555,36 @@ def main():
         raise SystemExit("Ne mogu da otvorim kameru. Probaj --camera 1")
     h, w = frame.shape[:2]
 
+    majica = Majica(args.logo, args.boja) if args.logo else None
+    use_anime = majica is None or args.anime
     styles = build_styles(args.anime_size)
     stylizer = AsyncStylizer(styles)
     tracker = HandTracker()
-    segmenter = PersonSegmenter()
+    segmenter = PersonSegmenter() if use_anime else None
+    clothes = ClothesWorker() if majica else None
     only_me = not args.ceo_kadar
     vcam = open_virtual_cam(w, h, args.fps, not args.no_virtual)
 
     mask = np.zeros((h, w), np.float32)  # 0 = ti, 1 = efekat
     hold = HoldDetector()
     full_anim = None  # (start_time, center, direction) animacija ceo-kadar
-    show_hud, mirror = True, True
+    # sa logom pregled nije ogledalo, da logo citas ispravno
+    show_hud, mirror = True, majica is None
     fps_t, fps_n, fps = time.time(), 0, 0.0
     diag = math.hypot(w, h)
 
     print("Radi. Tasteri: q izlaz | s stil | c obrisi | f ceo kadar | p samo ja/sve | h HUD | m ogledalo")
+    progress = 0.0
     while True:
         ok, frame = cap.read()
         if not ok:
             break
-        if mirror:
-            frame = cv2.flip(frame, 1)
+        # kadar se NE okrece: Meet ga sam prikazuje kao ogledalo tebi, a drugi vide logo ispravno
         now = time.time()
-        stylizer.submit(frame)
+        if use_anime:
+            stylizer.submit(frame)
+        if clothes is not None and (mask.max() > 0 or progress > 0 or full_anim):
+            clothes.submit(frame)
 
         hands = tracker.detect(frame)
         gestures = []
@@ -445,17 +623,25 @@ def main():
                 mask[:] = 1.0 if d > 0 else 0.0
 
         # spajanje: ti + efekat preko maske, sa mekom ivicom i sjajem na granici
-        styled = stylizer.result()
+        styled = stylizer.result() if use_anime else frame
+        if majica is not None and styled is not None and mask.max() > 0:
+            cres = clothes.result()
+            if cres is not None:
+                styled = majica.apply(styled, cres)
         out = frame
-        if styled is not None and mask.min() >= 1.0 and not only_me:
+        if styled is not None and mask.min() >= 1.0 and not (only_me and use_anime):
             out = styled
         elif styled is not None and mask.max() > 0:
             # racunamo na 1/4 rezolucije pa uvecavamo: mnogo brze, a ivica je ionako meka
             small = cv2.resize(mask, (w // 4, h // 4), interpolation=cv2.INTER_AREA)
             soft_s = cv2.GaussianBlur(small, (0, 0), 2.5)
             edge_s = cv2.GaussianBlur(np.abs(soft_s - small), (0, 0), 1.2)
-            if only_me:  # efekat i sjaj samo tamo gde si ti, pozadina ostaje prava
+            person = None
+            if only_me and use_anime:  # efekat i sjaj samo tamo gde si ti, pozadina ostaje prava
                 person = segmenter.mask(frame, (w // 4, h // 4))
+            elif majica is not None and clothes.result() is not None:
+                person = cv2.resize(clothes.result()["person"], (w // 4, h // 4))
+            if person is not None:
                 soft_s = soft_s * person
                 edge_s = edge_s * person
             soft = cv2.resize(soft_s, (w, h))
@@ -478,18 +664,25 @@ def main():
             fps, fps_n, fps_t = fps_n / (now - fps_t), 0, now
 
         if not args.no_preview:
-            view = out.copy()
+            # pregled je kao ogledalo (kao u Meetu), ono sto ide u Meet nije okrenuto
+            view = cv2.flip(out, 1) if mirror else out.copy()
+
+            def vx(x):
+                return w - 1 - x if mirror else x
+
             if show_hud:  # HUD se vidi samo tebi, ne ide u Meet
                 for g, pts, _ in gestures:
                     for x, y in pts.astype(int):
-                        cv2.circle(view, (x, y), 3, (0, 255, 0), -1)
+                        cv2.circle(view, (vx(x), y), 3, (0, 255, 0), -1)
                     x, y = pts[0].astype(int)
-                    cv2.putText(view, g, (x - 20, y + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+                    cv2.putText(view, g, (vx(x) - 20, y + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
                     if main_g is not None and g == main_g[0] and progress > 0:
-                        c = tuple(main_g[1][9].astype(int))
-                        cv2.ellipse(view, c, (40, 40), -90, 0, int(360 * progress), (0, 255, 255), 4)
-                info = "stil: %s | %s | %.0f fps | AI %.0f ms | %s" % (
-                    stylizer.name,
+                        x, y = main_g[1][9].astype(int)
+                        cv2.ellipse(view, (vx(x), y), (40, 40), -90, 0, int(360 * progress), (0, 255, 255), 4)
+                info = "%s | %s | %.0f fps | AI %.0f ms | %s" % (
+                    ("majica + logo" + (" + " + stylizer.name if use_anime else ""))
+                    if majica
+                    else "stil: " + stylizer.name,
                     "samo ja" if only_me else "ceo kadar",
                     fps,
                     stylizer.ms,
@@ -520,7 +713,10 @@ def main():
 
     stylizer.stop()
     tracker.lm.close()
-    segmenter.close()
+    if segmenter is not None:
+        segmenter.close()
+    if clothes is not None:
+        clothes.stop()
     cap.release()
     if vcam is not None:
         vcam.close()
