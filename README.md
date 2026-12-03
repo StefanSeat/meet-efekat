@@ -1,6 +1,6 @@
 # Gest efekat za Google Meet
 
-Gde predjes rukom, postajes anime verzija sebe. V znakom ceo ti prelazis u efekat.
+Pokazes V znak i pretvoris se u anime verziju sebe. Pesnicom se vracas u normalu.
 Efekat ide **samo na tebe**: AI izdvaja tvoju siluetu, a soba iza tebe ostaje prava
 (taster `p` ili opcija `--ceo-kadar` stavlja efekat i na pozadinu).
 Slika ide u **OBS Virtual Camera**, koju u Meetu biras kao kameru.
@@ -31,10 +31,8 @@ Korisne opcije: `--camera 1` (druga kamera), `--width 960 --height 540` (brze na
 
 | Gest | Sta radi |
 |---|---|
-| Otvoren dlan, pomeras ga | "Brises" sliku i otkrivas efekat gde je dlan presao |
-| Samo kaziprst gore | Precizna cetkica (vrh prsta) |
-| V znak, drzi ~1 s | Ceo ti prelazis u efekat (krug se siri iz ruke), ponovo za povratak |
-| Pesnica, drzi ~1 s | Brise efekat, vraca te u normalu |
+| V znak, drzi ~1 s | Pretvaras se u efekat (krug se siri iz ruke) |
+| Pesnica, drzi ~1 s | Gasi efekat, vraca te u normalu |
 | Palac gore, drzi ~1 s | Sledeci stil |
 
 Zuti krug u pregledu pokazuje koliko jos treba da drzis gest. Tacke na ruci i tekst vidis samo ti, ne idu u Meet.

@@ -1,14 +1,12 @@
 """
 Gest efekat za Google Meet (preko OBS Virtual Camera).
 
-Kamera -> MediaPipe prati ruku -> gde predjes rukom, ti postajes "anime" (ili drugi stil)
+Kamera -> MediaPipe prati ruku -> na V znak postajes "anime" (ili drugi stil)
 -> slika ide u virtuelnu kameru koju biras u Meetu.
 
 Gestovi:
-  otvoren dlan (pomeras)  -> "brises" i otkrivas efekat tamo gde je presao dlan
-  kaziprst (samo on gore) -> precizna cetkica (vrh prsta)
-  V znak (drzi ~1s)       -> ceo kadar prelazi u efekat (potpuna zamena) / vraca nazad
-  pesnica (drzi ~1s)      -> brise efekat, vraca te u normalu
+  V znak (drzi ~1s)       -> pretvaras se u efekat (krug se siri iz ruke)
+  pesnica (drzi ~1s)      -> gasi efekat, vraca te u normalu
   palac gore (drzi ~1s)   -> sledeci stil
 
 Tasteri u prozoru za pregled:
@@ -394,7 +392,6 @@ def main():
     vcam = open_virtual_cam(w, h, args.fps, not args.no_virtual)
 
     mask = np.zeros((h, w), np.float32)  # 0 = ti, 1 = efekat
-    prev_brush = {}  # poslednja pozicija cetkice po ruci
     hold = HoldDetector()
     full_anim = None  # (start_time, center, direction) animacija ceo-kadar
     show_hud, mirror = True, True
@@ -413,35 +410,18 @@ def main():
 
         hands = tracker.detect(frame)
         gestures = []
-        seen = set()
-        for i, pts in enumerate(hands):
+        for pts in hands:
             g, size = classify(pts)
             gestures.append((g, pts, size))
-            if g in ("dlan", "prst"):
-                if g == "dlan":
-                    pos = (pts[0] + pts[9]) / 2  # centar dlana
-                    radius = int(size * 1.15)
-                else:
-                    pos = pts[8]
-                    radius = int(max(18, size * 0.35))
-                p = (int(pos[0]), int(pos[1]))
-                q = prev_brush.get(i, p)
-                cv2.line(mask, q, p, 1.0, thickness=radius * 2, lineType=cv2.LINE_AA)
-                cv2.circle(mask, p, radius, 1.0, -1, cv2.LINE_AA)
-                prev_brush[i] = p
-                seen.add(i)
-        for i in list(prev_brush):
-            if i not in seen:
-                del prev_brush[i]
 
         # gestovi koji se drze (prva ruka koja nije cetkica)
         main_g = next((g for g in gestures if g[0] in ("V", "pesnica", "palac")), None)
         fired, progress = hold.update(main_g[0] if main_g else None, now)
         if fired == "V":
             center = tuple(int(v) for v in main_g[1][9])
-            going_full = mask.mean() < 0.95
-            full_anim = (now, center, 1 if going_full else -1)
-        elif fired == "pesnica":
+            if mask.mean() < 0.95:  # V samo ukljucuje, pesnica gasi
+                full_anim = (now, center, 1)
+        elif fired == "pesnica" and mask.max() > 0:
             center = tuple(int(v) for v in main_g[1][9])
             full_anim = (now, center, -1)
         elif fired == "palac":
