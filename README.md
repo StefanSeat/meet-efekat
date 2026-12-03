@@ -5,7 +5,19 @@ Efekat ide **samo na tebe**: AI izdvaja tvoju siluetu, a soba iza tebe ostaje pr
 (taster `p` ili opcija `--ceo-kadar` stavlja efekat i na pozadinu).
 Slika ide u **OBS Virtual Camera**, koju u Meetu biras kao kameru.
 
-## Instalacija (jednom)
+## Najbrze (Windows): dvoklik
+
+1. Jednom instaliraj **OBS Studio**, otvori ga, klikni **Start Virtual Camera**, pa **Stop** i zatvori ga.
+2. Skini repo (Code > Download ZIP) i raspakuj ga.
+3. Dvaput klikni:
+   - **`INCODE majica.bat`**: V znak te obuce u incode majicu, pesnica je skida.
+   - **`Anime efekat.bat`**: V znak te pretvara u crtani/anime lik.
+   - **`Proba bez Meeta.bat`**: isto kao majica, samo prozor za pregled (za vezbanje).
+4. U Google Meetu izaberi kameru **OBS Virtual Camera**.
+
+Prvo pokretanje samo instalira sve sto treba (Python, pakete, modele), pa traje par minuta.
+
+## Instalacija rucno
 
 1. Instaliraj **Python 3.10 ili noviji** (na Windowsu stikliraj "Add Python to PATH").
 2. Instaliraj **OBS Studio**. Otvori ga, klikni **Start Virtual Camera**, pa ga zatvori.
