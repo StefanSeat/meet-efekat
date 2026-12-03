@@ -1,0 +1,4 @@
+models/*.task
+models/*.tflite
+models/*.onnx
+__pycache__/
