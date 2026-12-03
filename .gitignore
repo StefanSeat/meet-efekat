@@ -2,3 +2,4 @@ models/*.task
 models/*.tflite
 models/*.onnx
 __pycache__/
+logo.png
